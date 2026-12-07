@@ -1,0 +1,116 @@
+# MySQL 8 for identity-server. Database `identity`, user `identity`; passwords
+# from Secret `mysql-credentials` (MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD). The
+# credentials are only applied when the volume is first initialised.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/part-of: riyadennis-platform
+spec:
+  clusterIP: None # headless: stable DNS `mysql` for the single StatefulSet pod
+  selector:
+    app.kubernetes.io/name: mysql
+  ports:
+    - name: mysql
+      port: 3306
+      targetPort: mysql
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mysql
+  labels:
+    app.kubernetes.io/name: mysql
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: riyadennis-platform
+spec:
+  serviceName: mysql
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mysql
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mysql
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: riyadennis-platform
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        # The image's entrypoint starts as root, chowns the datadir, then drops
+        # to the `mysql` user (UID 999).
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mysql
+          image: mysql:8.0
+          args:
+            # Saves ~200 MiB of RAM; worth it on a t3.small. Remove if you need it.
+            - --performance-schema=OFF
+          ports:
+            - name: mysql
+              containerPort: 3306
+          env:
+            - name: MYSQL_DATABASE
+              value: identity
+            - name: MYSQL_USER
+              value: identity
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-credentials
+                  key: MYSQL_PASSWORD
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-credentials
+                  key: MYSQL_ROOT_PASSWORD
+          volumeMounts:
+            # subPath: a fresh ext4 volume contains lost+found, which makes
+            # mysqld --initialize refuse a "non-empty" datadir.
+            - name: data
+              mountPath: /var/lib/mysql
+              subPath: mysql
+          # TCP ping: during first-time init the entrypoint's temporary server
+          # listens on the socket only, so this stays not-ready until the real
+          # server is up. mysqladmin ping exits 0 even when access is denied.
+          readinessProbe:
+            exec:
+              command: ["mysqladmin", "ping", "-h", "127.0.0.1", "-u", "healthcheck", "--silent"]
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["mysqladmin", "ping", "-u", "healthcheck", "--silent"]
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          app.kubernetes.io/name: mysql
+          app.kubernetes.io/part-of: riyadennis-platform
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi

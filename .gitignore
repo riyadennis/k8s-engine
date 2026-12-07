@@ -8,3 +8,14 @@
 .vscode/
 .idea/
 
+
+# Generated secret material: only platform/secrets/*.example.yaml and the
+# generator scripts are committed (see platform/README.md).
+platform/secrets/*
+!platform/secrets/*.example.yaml
+*.pem
+*.key
+*.crt
+*.p12
+kubeconfig
+*.kubeconfig

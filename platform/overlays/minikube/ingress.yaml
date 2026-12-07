@@ -1,0 +1,21 @@
+# All traffic goes to web; nginx in the web pod proxies /api/identity and /api/pbac.
+# Add `platform.local` to /etc/hosts (see platform/README.md).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: site
+  labels:
+    app.kubernetes.io/part-of: riyadennis-platform
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: platform.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  number: 80

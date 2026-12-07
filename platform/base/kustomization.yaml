@@ -1,0 +1,47 @@
+# Base: the three application workloads (web, identity-server, pbac), their
+# Services, config and NetworkPolicies. No databases (see components/in-cluster-db)
+# and no Ingress (see overlays/). Secrets are created out of band by
+# scripts/gen-secrets.sh; see secrets/*.example.yaml for their shape.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: riyadennis
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: riyadennis-platform
+    includeSelectors: false
+    includeTemplates: true
+
+resources:
+  - web.yaml
+  - identity-server.yaml
+  - pbac.yaml
+  - networkpolicies.yaml
+
+# Non-secret configuration. The generated names carry a content hash, so a
+# config change rolls the Deployments automatically.
+configMapGenerator:
+  - name: identity-config
+    literals:
+      - REST_PORT=8090
+      - ISSUER=identity-server
+      - AUDIENCE=pbac
+      - TOKEN_TTL=1h
+      - KEY_PATH=/var/keys/
+      - MIGRATION_PATH=/home/webuser/migrations
+  - name: pbac-config
+    literals:
+      - PORT=8080
+      - ENV=production
+      - JWT_ISSUER=identity-server
+      - JWT_AUDIENCE=pbac
+      - JWT_PUBLIC_KEY_PATH=/var/keys/public.pem
+  - name: web-config
+    literals:
+      # nginx's resolver ignores search domains, so these must be FQDNs.
+      - IDENTITY_UPSTREAM=identity-server.riyadennis.svc.cluster.local:8090
+      - PBAC_UPSTREAM=pbac.riyadennis.svc.cluster.local:8080
+      # Lets the nginx image's entrypoint export NGINX_LOCAL_RESOLVERS from
+      # /etc/resolv.conf for the `resolver` directive in the template.
+      - NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1

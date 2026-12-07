@@ -1,0 +1,13 @@
+# In-cluster databases: MySQL 8 for identity-server and Postgres 16 for pbac,
+# each a single-replica StatefulSet with a PVC from the default StorageClass
+# (minikube: `standard` hostpath, k3s: `local-path`).
+#
+# Drop this component from an overlay to use managed databases (e.g. RDS)
+# instead; then only the Secrets change (see platform/README.md, "Switching to RDS").
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - mysql.yaml
+  - postgres.yaml
+  - networkpolicies.yaml

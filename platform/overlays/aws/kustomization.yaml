@@ -1,0 +1,32 @@
+# Single-node k3s on EC2 with ingress-nginx and cert-manager
+# (provisioning: ui-monorepo/deploy/README.md steps 1-4).
+#
+# Uses the in-cluster databases by default so it works out of the box. To use
+# RDS instead, remove the `components:` entry below and create the DB Secrets
+# by hand (platform/README.md, "Switching to RDS").
+#
+# The host `riyadennis.com` is a placeholder: deploy.sh replaces it when DOMAIN
+# is set, or edit ingress.yaml. The ClusterIssuer lives in cluster-issuer/ and is
+# applied separately (it is cluster-scoped and shared, so teardown leaves it).
+#
+#   DOMAIN=example.com ACME_EMAIL=you@example.com ./platform/scripts/deploy.sh aws
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: riyadennis
+
+resources:
+  - ../../base
+  - ingress.yaml
+  - networkpolicy-acme-solver.yaml
+
+components:
+  - ../../components/in-cluster-db
+
+images:
+  - name: public.ecr.aws/riyadennis/ui-monorepo
+    newTag: latest
+  - name: public.ecr.aws/riyadennis/identity-server
+    newTag: latest
+  - name: public.ecr.aws/riyadennis/pbac
+    newTag: latest
