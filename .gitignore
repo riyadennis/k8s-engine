@@ -8,6 +8,9 @@
 .vscode/
 .idea/
 
+# CodeGraph local index
+.codegraph/
+
 
 # Generated secret material: only platform/secrets/*.example.yaml and the
 # generator scripts are committed (see platform/README.md).
