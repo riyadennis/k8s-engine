@@ -1,0 +1,34 @@
+# Local cluster: base + in-cluster MySQL/Postgres + an HTTP Ingress on
+# http://platform.local (minikube `ingress` addon, class nginx).
+#
+#   ./platform/scripts/deploy.sh minikube          # recommended
+#   kubectl apply -f platform/namespace.yaml && kubectl apply -k platform/overlays/minikube
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: riyadennis
+
+resources:
+  - ../../base
+  - ingress.yaml
+
+components:
+  - ../../components/in-cluster-db
+
+images:
+  - name: public.ecr.aws/riyadennis/ui-monorepo
+    newTag: latest
+  - name: public.ecr.aws/riyadennis/identity-server
+    newTag: latest
+  - name: public.ecr.aws/riyadennis/pbac
+    newTag: latest
+
+patches:
+  # Always re-pull, so `deploy.sh minikube` (which restarts the Deployments when
+  # deploying :latest) picks up freshly pushed images.
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Always

@@ -1,0 +1,15 @@
+# The platform namespace. Applied by scripts/deploy.sh and scripts/gen-secrets.sh
+# (it is deliberately NOT part of the kustomize overlays, so `teardown.sh` without
+# --purge removes the workloads but keeps the namespace, its Secrets and the DB PVCs).
+#
+# Manual equivalent: kubectl apply -f platform/namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: riyadennis
+  labels:
+    app.kubernetes.io/part-of: riyadennis-platform
+    # nginx (web) and the official MySQL/Postgres images start as root, which the
+    # "baseline" Pod Security level allows. The Go services meet "restricted".
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/enforce-version: latest

@@ -1,0 +1,76 @@
+# Ingress is default-deny for every pod in the namespace; each allowed edge is
+# listed explicitly. Egress is not restricted (pods need DNS, and RDS when used).
+#
+# Note: minikube's default CNI does not enforce NetworkPolicy (start it with
+# --cni=calico to test these). k3s enforces them via its embedded kube-router.
+# kubelet probes and `kubectl port-forward` are not affected.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+# web <- ingress-nginx controller (any namespace: `ingress-nginx` on both
+# minikube's addon and the upstream manifest).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-allow-ingress-controller
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: web
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 80
+---
+# identity-server <- web only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: identity-server-allow-web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: identity-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      ports:
+        - protocol: TCP
+          port: 8090
+---
+# pbac <- web only
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pbac-allow-web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: pbac
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: web
+      ports:
+        - protocol: TCP
+          port: 8080
