@@ -20,8 +20,10 @@ resources:
   - ingress.yaml
   - networkpolicy-acme-solver.yaml
 
-components:
-  - ../../components/in-cluster-db
+# Databases are managed (one RDS for PostgreSQL instance, databases `identity`
+# and `pbac`); the DB Secrets (identity-db, pbac-db) are created by hand. See
+# platform/aws-rds-deploy-plan.md. Re-add the in-cluster-db component to run the
+# databases in the cluster instead.
 
 images:
   - name: public.ecr.aws/riyadennis/ui-monorepo

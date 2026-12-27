@@ -191,7 +191,7 @@ fi
 # --- 5. wait -------------------------------------------------------------------
 log "Waiting for rollouts (timeout ${TIMEOUT} each)"
 targets=()
-for sts in mysql postgres; do
+for sts in postgres; do
   kubectl -n "$NAMESPACE" get statefulset "$sts" >/dev/null 2>&1 && targets+=("statefulset/${sts}")
 done
 targets+=(deployment/identity-server deployment/pbac deployment/web)
@@ -212,7 +212,7 @@ if [[ "$failed" == true ]]; then
 Some workloads are not ready. Useful next steps:
   kubectl -n ${NAMESPACE} get events --sort-by=.lastTimestamp | tail -20
   kubectl -n ${NAMESPACE} describe pod -l app.kubernetes.io/name=<web|identity-server|pbac>
-  kubectl -n ${NAMESPACE} logs deploy/identity-server -c wait-for-mysql
+  kubectl -n ${NAMESPACE} logs deploy/identity-server -c wait-for-postgres
   kubectl -n ${NAMESPACE} logs deploy/pbac --previous
 See platform/README.md "Troubleshooting".
 EOF

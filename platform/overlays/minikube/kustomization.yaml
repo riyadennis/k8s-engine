@@ -1,4 +1,4 @@
-# Local cluster: base + in-cluster MySQL/Postgres + an HTTP Ingress on
+# Local cluster: base + in-cluster Postgres + an HTTP Ingress on
 # http://platform.local (minikube `ingress` addon, class nginx).
 #
 #   ./platform/scripts/deploy.sh minikube          # recommended

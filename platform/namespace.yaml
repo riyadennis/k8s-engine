@@ -9,7 +9,7 @@ metadata:
   name: riyadennis
   labels:
     app.kubernetes.io/part-of: riyadennis-platform
-    # nginx (web) and the official MySQL/Postgres images start as root, which the
+    # nginx (web) and the official Postgres image start as root, which the
     # "baseline" Pod Security level allows. The Go services meet "restricted".
     pod-security.kubernetes.io/enforce: baseline
     pod-security.kubernetes.io/enforce-version: latest

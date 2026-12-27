@@ -15,10 +15,11 @@ Usage: $(basename "$0") [--force] [--only NAME]... [-h|--help]
 
 Creates these Secrets in namespace ${NAMESPACE} (skipping any that already exist):
   jwt-keys              private.pem, public.pem      (fresh RSA-2048 keypair)
-  mysql-credentials     MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USERNAME,
-                        MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD
   postgres-credentials  POSTGRES_PASSWORD
   pbac-db               DATABASE_URL (postgres://pbac:<pw>@postgres:5432/pbac?sslmode=disable)
+  identity-db           POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DATABASE,
+                        POSTGRES_USERNAME, POSTGRES_PASSWORD, POSTGRES_SSLMODE
+                        (in-cluster postgres:5432/identity, shared pg password)
   identity-admin        ADMIN_EMAIL, ADMIN_PASSWORD  (password printed once at the end)
 
 Options:
@@ -102,14 +103,14 @@ apply_secret() {
 }
 
 db_pvcs_exist() {
-  [[ -n "$(kubectl -n "$NAMESPACE" get pvc -l 'app.kubernetes.io/name in (mysql,postgres)' -o name 2>/dev/null || true)" ]]
+  [[ -n "$(kubectl -n "$NAMESPACE" get pvc -l 'app.kubernetes.io/name=postgres' -o name 2>/dev/null || true)" ]]
 }
 
 log "Context: $(current_context), namespace: ${NAMESPACE}"
 ensure_namespace
 
 if [[ "$FORCE" == true ]] && db_pvcs_exist; then
-  for name in mysql-credentials postgres-credentials; do
+  for name in postgres-credentials; do
     if selected "$name" && secret_exists "$name"; then
       die "refusing to --force '${name}': database volumes already exist and keep their original passwords.
        Rotate the password inside the database first, then update the Secret by hand,
@@ -135,17 +136,6 @@ if should_create jwt-keys; then
     --from-file=public.pem="${WORK}/public.pem"
 fi
 
-# --- mysql-credentials --------------------------------------------------------
-if should_create mysql-credentials; then
-  apply_secret mysql-credentials \
-    --from-file=MYSQL_HOST="$(write_file mysql_host mysql)" \
-    --from-file=MYSQL_PORT="$(write_file mysql_port 3306)" \
-    --from-file=MYSQL_DATABASE="$(write_file mysql_db identity)" \
-    --from-file=MYSQL_USERNAME="$(write_file mysql_user identity)" \
-    --from-file=MYSQL_PASSWORD="$(write_file mysql_pw "$(rand_hex)")" \
-    --from-file=MYSQL_ROOT_PASSWORD="$(write_file mysql_root_pw "$(rand_hex)")"
-fi
-
 # --- postgres-credentials + pbac-db -------------------------------------------
 PG_PASSWORD=""
 if should_create postgres-credentials; then
@@ -161,6 +151,25 @@ if should_create pbac-db; then
   fi
   apply_secret pbac-db \
     --from-file=DATABASE_URL="$(write_file pbac_url "postgres://pbac:${PG_PASSWORD}@postgres:5432/pbac?sslmode=disable")"
+fi
+
+# --- identity-db --------------------------------------------------------------
+# identity-server reads six discrete POSTGRES_* vars (not a URL). In-cluster it
+# shares the postgres StatefulSet, whose init script (postgres.yaml) created the
+# `identity` db/user with this same POSTGRES_PASSWORD. For RDS, create this Secret
+# by hand instead (distinct host/password, sslmode=require).
+if should_create identity-db; then
+  if [[ -z "$PG_PASSWORD" ]]; then
+    PG_PASSWORD="$(secret_value postgres-credentials POSTGRES_PASSWORD || true)"
+    [[ -n "$PG_PASSWORD" ]] || die "identity-db needs postgres-credentials (create it first, or create identity-db by hand for RDS)"
+  fi
+  apply_secret identity-db \
+    --from-file=POSTGRES_HOST="$(write_file identity_host postgres)" \
+    --from-file=POSTGRES_PORT="$(write_file identity_port 5432)" \
+    --from-file=POSTGRES_DATABASE="$(write_file identity_db identity)" \
+    --from-file=POSTGRES_USERNAME="$(write_file identity_user identity)" \
+    --from-file=POSTGRES_PASSWORD="$(write_file identity_pw "$PG_PASSWORD")" \
+    --from-file=POSTGRES_SSLMODE="$(write_file identity_sslmode disable)"
 fi
 
 # --- identity-admin -----------------------------------------------------------
