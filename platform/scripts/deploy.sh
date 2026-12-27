@@ -12,7 +12,7 @@ usage() {
 Usage: $(basename "$0") <minikube|aws> [TAG] [--yes] [--timeout DURATION]
 
 Deploys platform/overlays/<overlay> to the CURRENT kubectl context:
-  1. checks the context (minikube overlay requires context 'minikube' unless --yes;
+  1. checks the context (minikube overlay switches to context 'minikube' unless --yes;
      aws asks for confirmation unless --yes)
   2. creates the namespace and any missing Secrets (gen-secrets.sh)
   3. aws only: checks cert-manager/ingress-nginx and applies the ClusterIssuer
@@ -81,9 +81,17 @@ CTX="$(current_context)"
 log "kubectl context: ${CTX}"
 
 if [[ "$OVERLAY" == minikube ]]; then
-  if [[ "$CTX" != minikube && "$YES" != true ]]; then
-    die "the minikube overlay must be applied to context 'minikube' (current: '${CTX}').
-       Run 'kubectl config use-context minikube', or pass --yes if you really mean it."
+  if [[ "$CTX" != minikube ]]; then
+    if [[ "$YES" == true ]]; then
+      warn "deploying the minikube overlay to context '${CTX}' (--yes)"
+    else
+      kubectl config get-contexts -o name 2>/dev/null | grep -qx minikube \
+        || die "no kubectl context named 'minikube' exists (current: '${CTX}').
+       Start it with 'minikube start', or pass --yes to deploy to the current context."
+      log "Switching kubectl context: ${CTX} -> minikube"
+      kubectl config use-context minikube >/dev/null
+      CTX=minikube
+    fi
   fi
   if command -v minikube >/dev/null 2>&1; then
     minikube status >/dev/null 2>&1 || die "minikube is not running; start it with 'minikube start'"
