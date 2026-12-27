@@ -13,42 +13,9 @@ EC2 with ingress-nginx and cert-manager).
 
 ## Architecture
 
-```
-                       Internet / browser
-                              │  https://<domain>   (minikube: http://platform.local)
-                              ▼
-               ┌──────────────────────────────┐
-               │ ingress-nginx  (Ingress site) │  TLS: cert-manager, letsencrypt-prod
-               │  rate limit on /api/identity/ │  (aws overlay only)
-               │  login and /register          │
-               └──────────────┬───────────────┘
- namespace riyadennis         │ :80
- ┌────────────────────────────┼──────────────────────────────────────────────┐
- │                            ▼                                              │
- │                ┌──────────────────────┐                                   │
- │                │ web (nginx)          │  static React build               │
- │                │  /api/identity/* ────┼──────────┐                        │
- │                │  /api/pbac/*     ────┼───┐      │                        │
- │                └──────────────────────┘   │      │                        │
- │                                           │      ▼                        │
- │                ┌──────────────────────┐   │  ┌──────────────────────┐     │
- │                │ pbac :8080           │◀──┘  │ identity-server :8090│     │
- │                │  REST + GraphQL      │      │  login, register,    │     │
- │                │  verifies JWT (pub)  │      │  user/me; signs JWT  │     │
- │                │  Rego meta-policy    │      │  (private key)       │     │
- │                └─────────┬────────────┘      └─────────┬────────────┘     │
- │       public.pem only    │   Secret jwt-keys   both keys│                  │
- │                          └──────────────┬───────────────┘                  │
- │                                         ▼                                   │
- │                       ┌───────────────────────────┐                        │
- │                       │ postgres :5432            │  dbs `pbac`+`identity`  │
- │                       │ StatefulSet + PVC         │  (one instance, 2 dbs)  │
- │                       └───────────────────────────┘                        │
- │                (components/in-cluster-db; or RDS, see "Switching to RDS")  │
- └───────────────────────────────────────────────────────────────────────────┘
- NetworkPolicy: default deny ingress; web ← ingress-nginx; identity-server, pbac ← web;
-                postgres ← identity-server, pbac.
-```
+![Platform architecture: browser → ingress-nginx → web (nginx) → identity-server / pbac → postgres, inside namespace riyadennis](docs/architecture.png)
+
+<!-- Diagram source: docs/architecture.excalidraw (open in Excalidraw to edit; re-export to docs/architecture.png). -->
 
 Only `web` is exposed. The browser talks to one origin, so production needs no
 CORS. nginx strips the prefix: `/api/identity/login` → `identity-server:8090/login`,
@@ -172,11 +139,11 @@ Override source paths with `UI_MONOREPO_DIR`, `IDENTITY_SERVER_DIR`, `PBAC_DIR`.
 
 ```bash
 minikube start --cpus 4 --memory 6g          # add --cni=calico to enforce NetworkPolicies
-kubectl config use-context minikube
 ADMIN_EMAIL=you@example.com ./platform/scripts/deploy.sh minikube
 ```
 
-`deploy.sh` enables the ingress addon, creates the namespace, runs
+`deploy.sh` switches to the `minikube` context (pass `--yes` to deploy to the
+current context instead), enables the ingress addon, creates the namespace, runs
 `gen-secrets.sh` for any missing Secret (it prints the admin password once), applies
 the overlay, waits for the rollouts and prints how to reach it:
 
