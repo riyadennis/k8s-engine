@@ -68,6 +68,8 @@ kubectl -n "$NAMESPACE" delete configmap --ignore-not-found -l "$PART_OF_LABEL"
 
 if [[ "$PURGE" == true ]]; then
   log "Deleting database PVCs"
+  # `mysql` is kept only to sweep up a leftover PVC on clusters that predate the
+  # MySQL->Postgres migration; the platform no longer deploys MySQL.
   kubectl -n "$NAMESPACE" delete pvc --ignore-not-found -l 'app.kubernetes.io/name in (mysql,postgres)'
   log "Deleting secrets: ${PLATFORM_SECRETS[*]}"
   kubectl -n "$NAMESPACE" delete secret --ignore-not-found "${PLATFORM_SECRETS[@]}"

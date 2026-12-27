@@ -1,30 +1,9 @@
-# Each database accepts connections only from its own service
+# Postgres accepts connections only from the two services that use it
 # (on top of base/networkpolicies.yaml's default-deny-ingress).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: mysql-allow-identity-server
-  labels:
-    app.kubernetes.io/part-of: riyadennis-platform
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: mysql
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: identity-server
-      ports:
-        - protocol: TCP
-          port: 3306
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: postgres-allow-pbac
+  name: postgres-allow-apps
   labels:
     app.kubernetes.io/part-of: riyadennis-platform
 spec:
@@ -38,6 +17,9 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: pbac
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: identity-server
       ports:
         - protocol: TCP
           port: 5432

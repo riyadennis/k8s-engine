@@ -17,7 +17,7 @@ readonly ECR_REGION="us-east-1"
 
 # Secrets the workloads need; created by gen-secrets.sh.
 # shellcheck disable=SC2034  # used by the scripts that source this file
-PLATFORM_SECRETS=(jwt-keys mysql-credentials postgres-credentials pbac-db identity-admin)
+PLATFORM_SECRETS=(jwt-keys identity-db pbac-db identity-admin)
 
 log()  { printf '==> %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }

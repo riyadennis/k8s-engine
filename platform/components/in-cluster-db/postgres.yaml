@@ -1,6 +1,9 @@
-# Postgres 16 for pbac. Database `pbac`, user `pbac`; password from Secret
-# `postgres-credentials` (POSTGRES_PASSWORD), applied only on first init.
-# pbac itself connects with Secret `pbac-db` (DATABASE_URL).
+# Postgres 16 for pbac and identity-server. The image's own env creates the
+# primary `pbac` database/user from Secret `postgres-credentials`
+# (POSTGRES_PASSWORD); an init script in docker-entrypoint-initdb.d then adds a
+# second `identity` database/user with the same password. Both run only on first
+# init (empty data dir). pbac connects with Secret `pbac-db` (DATABASE_URL);
+# identity-server with Secret `identity-db` (discrete POSTGRES_* vars).
 apiVersion: v1
 kind: Service
 metadata:
@@ -69,6 +72,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
+            - name: init-identity
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
           # TCP check: the init-time temporary server listens on the socket only.
           readinessProbe:
             exec:
@@ -92,6 +98,11 @@ spec:
               memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
+      volumes:
+        - name: init-identity
+          configMap:
+            name: postgres-init-identity
+            defaultMode: 0444
   volumeClaimTemplates:
     - metadata:
         name: data
@@ -103,3 +114,25 @@ spec:
         resources:
           requests:
             storage: 2Gi
+---
+# Runs once on first init (empty data dir), after the entrypoint creates the
+# primary `pbac` db/user, to add identity-server's `identity` db/user. The
+# password reuses POSTGRES_PASSWORD so gen-secrets.sh can mint a matching
+# `identity-db` Secret from the same source — exactly as `pbac-db` does.
+# A plain (not hash-suffixed) ConfigMap: the script never re-runs once the data
+# dir exists, so rolling the pod on a change would be pointless churn.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-identity
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: riyadennis-platform
+data:
+  init-identity.sh: |
+    #!/bin/sh
+    set -e
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<EOSQL
+    CREATE USER identity WITH PASSWORD '$POSTGRES_PASSWORD';
+    CREATE DATABASE identity OWNER identity;
+    EOSQL

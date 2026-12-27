@@ -1,7 +1,7 @@
 # platform: web + identity-server + pbac on Kubernetes
 
 Kustomize manifests and scripts for the whole system: the React site (`web`,
-nginx), the auth service (`identity-server`, MySQL) and the policy service
+nginx), the auth service (`identity-server`, Postgres) and the policy service
 (`pbac`, Postgres + OPA), all in namespace `riyadennis`, with images on Public
 ECR. One base, two overlays: **minikube** (local) and **aws** (single-node k3s on
 EC2 with ingress-nginx and cert-manager).
@@ -38,15 +38,16 @@ EC2 with ingress-nginx and cert-manager).
  │                │  Rego meta-policy    │      │  (private key)       │     │
  │                └─────────┬────────────┘      └─────────┬────────────┘     │
  │       public.pem only    │   Secret jwt-keys   both keys│                  │
- │                          ▼                              ▼                  │
- │                ┌──────────────────────┐      ┌──────────────────────┐     │
- │                │ postgres :5432       │      │ mysql :3306          │     │
- │                │ StatefulSet + PVC    │      │ StatefulSet + PVC    │     │
- │                └──────────────────────┘      └──────────────────────┘     │
+ │                          └──────────────┬───────────────┘                  │
+ │                                         ▼                                   │
+ │                       ┌───────────────────────────┐                        │
+ │                       │ postgres :5432            │  dbs `pbac`+`identity`  │
+ │                       │ StatefulSet + PVC         │  (one instance, 2 dbs)  │
+ │                       └───────────────────────────┘                        │
  │                (components/in-cluster-db; or RDS, see "Switching to RDS")  │
  └───────────────────────────────────────────────────────────────────────────┘
  NetworkPolicy: default deny ingress; web ← ingress-nginx; identity-server, pbac ← web;
-                mysql ← identity-server; postgres ← pbac.
+                postgres ← identity-server, pbac.
 ```
 
 Only `web` is exposed. The browser talks to one origin, so production needs no
@@ -58,7 +59,7 @@ ignores search domains.
 ### Request and auth flow
 
 1. **Login.** The UI sends `POST /api/identity/login` with HTTP Basic `email:password`.
-   identity-server checks the password against MySQL and returns
+   identity-server checks the password against Postgres and returns
    `{"access_token": "<jwt>", "token_type": "Bearer", ...}`.
 2. **JWT (RS256).** The token is signed with `/var/keys/private.pem` (Secret
    `jwt-keys`). Claims: `iss=identity-server`, `aud=["pbac"]`, `sub=<user id>`,
@@ -78,22 +79,20 @@ ignores search domains.
 | Component | Kind | Image | Port | Config | Secrets | Probes |
 |---|---|---|---|---|---|---|
 | `web` | Deployment + Service | `public.ecr.aws/riyadennis/ui-monorepo` | 80 | ConfigMap `web-config` | none | `/` |
-| `identity-server` | Deployment + Service | `public.ecr.aws/riyadennis/identity-server` | 8090 | ConfigMap `identity-config` | `mysql-credentials`, `identity-admin`, `jwt-keys` (both keys at `/var/keys/`) | startup+liveness `/liveness`, readiness `/readiness` |
+| `identity-server` | Deployment + Service | `public.ecr.aws/riyadennis/identity-server` | 8090 | ConfigMap `identity-config` | `identity-db`, `identity-admin`, `jwt-keys` (both keys at `/var/keys/`) | startup+liveness `/liveness`, readiness `/readiness` |
 | `pbac` | Deployment + Service | `public.ecr.aws/riyadennis/pbac` | 8080 | ConfigMap `pbac-config` | `pbac-db`, `jwt-keys` (`public.pem` only) | startup+liveness `/healthz`, readiness `/readyz` |
-| `mysql` | StatefulSet + headless Service, 5Gi PVC | `mysql:8.0` | 3306 | db/user `identity` | `mysql-credentials` | `mysqladmin ping` |
-| `postgres` | StatefulSet + headless Service, 2Gi PVC | `postgres:16-alpine` | 5432 | db/user `pbac` | `postgres-credentials` | `pg_isready` |
+| `postgres` | StatefulSet + headless Service, 2Gi PVC | `postgres:16-alpine` | 5432 | dbs/users `pbac` and `identity` (the latter added by an init script) | `postgres-credentials` | `pg_isready` |
 | `site` (+ `site-auth` on aws) | Ingress, class `nginx` | | | host `platform.local` / your domain | `site-tls` (cert-manager) | |
 | `letsencrypt-prod` | ClusterIssuer (aws) | | | ACME email | | |
 
-identity-server and pbac have a `wait-for-mysql` / `wait-for-postgres` initContainer
-(`mysqladmin ping`, `pg_isready`), so on a cold start they wait for their database
-instead of crash-looping.
+identity-server and pbac each have a `wait-for-postgres` initContainer
+(`pg_isready`), so on a cold start they wait for Postgres instead of crash-looping.
 
 Environment, as set by the manifests:
 
 | Service | From ConfigMap | From Secret |
 |---|---|---|
-| identity-server | `REST_PORT=8090`, `ISSUER=identity-server`, `AUDIENCE=pbac`, `TOKEN_TTL=1h`, `KEY_PATH=/var/keys/`, `MIGRATION_PATH=/home/webuser/migrations` | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USERNAME`, `MYSQL_PASSWORD` (`mysql-credentials`); `ADMIN_EMAIL`, `ADMIN_PASSWORD` (`identity-admin`) |
+| identity-server | `REST_PORT=8090`, `ISSUER=identity-server`, `AUDIENCE=pbac`, `TOKEN_TTL=1h`, `KEY_PATH=/var/keys/`, `MIGRATION_PATH=/home/webuser/migrations` | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD`, `POSTGRES_SSLMODE` (`identity-db`); `ADMIN_EMAIL`, `ADMIN_PASSWORD` (`identity-admin`) |
 | pbac | `PORT=8080`, `ENV=production`, `JWT_ISSUER=identity-server`, `JWT_AUDIENCE=pbac`, `JWT_PUBLIC_KEY_PATH=/var/keys/public.pem` | `DATABASE_URL` (`pbac-db`) |
 | web | `IDENTITY_UPSTREAM=identity-server.riyadennis.svc.cluster.local:8090`, `PBAC_UPSTREAM=pbac.riyadennis.svc.cluster.local:8080`, `NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1` | none |
 
@@ -104,9 +103,9 @@ Created by `scripts/gen-secrets.sh`; templates in `secrets/*.example.yaml`.
 | Secret | Keys | Notes |
 |---|---|---|
 | `jwt-keys` | `private.pem`, `public.pem` | RSA-2048, PKCS#1 private / PKIX public |
-| `mysql-credentials` | `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_DATABASE`, `MYSQL_USERNAME`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD` | host `mysql`, port 3306, db and user `identity` |
-| `postgres-credentials` | `POSTGRES_PASSWORD` | in-cluster Postgres only |
+| `postgres-credentials` | `POSTGRES_PASSWORD` | in-cluster Postgres only; the shared password `pbac-db` and `identity-db` both reuse |
 | `pbac-db` | `DATABASE_URL` | `postgres://pbac:<pw>@postgres:5432/pbac?sslmode=disable` |
+| `identity-db` | `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USERNAME`, `POSTGRES_PASSWORD`, `POSTGRES_SSLMODE` | in-cluster: host `postgres`, port 5432, db/user `identity`, sslmode `disable` |
 | `identity-admin` | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | bootstrap admin, created on identity startup if absent |
 
 ### Layout
@@ -115,10 +114,10 @@ Created by `scripts/gen-secrets.sh`; templates in `secrets/*.example.yaml`.
 platform/
 ├── namespace.yaml                 # namespace riyadennis (applied by the scripts)
 ├── base/                          # web, identity-server, pbac, ConfigMaps, NetworkPolicies
-├── components/in-cluster-db/      # kustomize Component: mysql + postgres StatefulSets
+├── components/in-cluster-db/      # kustomize Component: one Postgres StatefulSet (pbac + identity dbs)
 ├── overlays/
-│   ├── minikube/                  # base + DBs + Ingress platform.local, imagePullPolicy Always
-│   └── aws/                       # base + DBs + TLS Ingress + rate limit + ACME solver policy
+│   ├── minikube/                  # base + DB + Ingress platform.local, imagePullPolicy Always
+│   └── aws/                       # base + DB + TLS Ingress + rate limit + ACME solver policy
 │       └── cluster-issuer/        # ClusterIssuer letsencrypt-prod (applied separately)
 ├── secrets/*.example.yaml         # templates only
 └── scripts/
@@ -264,10 +263,10 @@ kubectl -n riyadennis get secret identity-admin -o jsonpath='{.data.ADMIN_PASSWO
 
 ### Database passwords
 
-The MySQL/Postgres images apply passwords only when their volume is first
-initialised, so `gen-secrets.sh --force` refuses to regenerate the DB Secrets
-while their PVCs exist. Change the password inside the DB
-(`ALTER USER ...`), then update the Secret by hand and restart the app.
+The Postgres image applies passwords only when its volume is first initialised,
+so `gen-secrets.sh --force` refuses to regenerate `postgres-credentials` while the
+PVC exists. Change the password inside the DB (`ALTER USER ...`), then update the
+Secret by hand and restart the app.
 
 ### Teardown
 
@@ -285,42 +284,50 @@ The aws ClusterIssuer is left in place.
 The apps read all DB connection settings from Secrets, so moving to managed
 databases changes only Secrets plus dropping the in-cluster component.
 
-1. Create the databases: RDS for **MySQL 8** (db `identity`, user `identity`) and
-   RDS for **PostgreSQL 16** (db `pbac`, user `pbac`), in the instance's VPC, not
-   public, with their security groups allowing 3306/5432 from the EC2 instance's
-   security group. identity-server connects without TLS, so keep the MySQL
-   parameter `require_secure_transport` off (the RDS MySQL 8.0 default).
-2. Replace the two app Secrets (read the passwords without echoing them):
+1. Create one **RDS for PostgreSQL 16** instance (both services share it), in the
+   instance's VPC, not public, with a security group allowing 5432 from the EC2
+   instance's security group. On it create two databases and two users:
+
+   ```sql
+   CREATE USER identity WITH PASSWORD '...';  CREATE DATABASE identity OWNER identity;
+   CREATE USER pbac     WITH PASSWORD '...';  CREATE DATABASE pbac     OWNER pbac;
+   ```
+
+2. Replace the two app Secrets (read the passwords without echoing them). Both
+   point at the same RDS endpoint but have **different shapes** — identity-server
+   reads discrete `POSTGRES_*` vars, pbac reads a `DATABASE_URL`:
 
    ```bash
-   read -rs MYSQL_PW; read -rs PG_PW
-   kubectl -n riyadennis create secret generic mysql-credentials \
-     --from-literal=MYSQL_HOST=<identity-db>.xxxx.eu-west-1.rds.amazonaws.com \
-     --from-literal=MYSQL_PORT=3306 --from-literal=MYSQL_DATABASE=identity \
-     --from-literal=MYSQL_USERNAME=identity --from-literal=MYSQL_PASSWORD="$MYSQL_PW" \
-     --from-literal=MYSQL_ROOT_PASSWORD=unused \
+   read -rs IDENTITY_PW; read -rs PBAC_PW
+   RDS_HOST=<rds-endpoint>.xxxx.eu-west-1.rds.amazonaws.com
+   kubectl -n riyadennis create secret generic identity-db \
+     --from-literal=POSTGRES_HOST="$RDS_HOST" --from-literal=POSTGRES_PORT=5432 \
+     --from-literal=POSTGRES_DATABASE=identity --from-literal=POSTGRES_USERNAME=identity \
+     --from-literal=POSTGRES_PASSWORD="$IDENTITY_PW" --from-literal=POSTGRES_SSLMODE=require \
      --dry-run=client -o yaml | kubectl apply -f -
    kubectl -n riyadennis create secret generic pbac-db \
-     --from-literal=DATABASE_URL="postgres://pbac:${PG_PW}@<pbac-db>.xxxx.eu-west-1.rds.amazonaws.com:5432/pbac?sslmode=require" \
+     --from-literal=DATABASE_URL="postgres://pbac:${PBAC_PW}@${RDS_HOST}:5432/pbac?sslmode=require" \
      --dry-run=client -o yaml | kubectl apply -f -
    ```
 
-   (URL-encode the Postgres password if it has reserved characters.)
+   (identity-db needs no URL-encoding — the password is its own literal. For
+   pbac-db, URL-encode the password if it has reserved characters.)
 3. Remove the `components:` entry from `overlays/aws/kustomization.yaml` (or copy
    the overlay to `overlays/aws-rds/` without it) and deploy:
    `./platform/scripts/deploy.sh aws`.
-4. `kubectl apply` doesn't prune, so remove the in-cluster DBs once the data is
-   moved (`mysqldump` / `pg_dump` through `kubectl exec`):
+4. `kubectl apply` doesn't prune, so remove the in-cluster DB once the data is
+   moved (`pg_dump` through `kubectl exec`):
 
    ```bash
-   kubectl -n riyadennis delete statefulset mysql postgres
-   kubectl -n riyadennis delete service mysql postgres
-   kubectl -n riyadennis delete networkpolicy mysql-allow-identity-server postgres-allow-pbac
-   kubectl -n riyadennis delete pvc -l 'app.kubernetes.io/name in (mysql,postgres)'   # data!
+   kubectl -n riyadennis delete statefulset postgres
+   kubectl -n riyadennis delete service postgres
+   kubectl -n riyadennis delete networkpolicy postgres-allow-apps
+   kubectl -n riyadennis delete configmap postgres-init-identity
+   kubectl -n riyadennis delete pvc -l 'app.kubernetes.io/name=postgres'   # data!
    ```
 
 Egress is unrestricted, so no NetworkPolicy change is needed. The
-`wait-for-*` initContainers use the same Secrets, so they wait for RDS too.
+`wait-for-postgres` initContainers use the same Secrets, so they wait for RDS too.
 
 ---
 
@@ -328,10 +335,10 @@ Egress is unrestricted, so no NetworkPolicy change is needed. The
 
 | Symptom | Likely cause / fix |
 |---|---|
-| Pod stuck in `Init:0/1` | DB not reachable. `kubectl -n riyadennis logs deploy/identity-server -c wait-for-mysql` (or `deploy/pbac -c wait-for-postgres`); check `kubectl get pods,pvc`. A PVC stuck `Pending` means no default StorageClass. |
+| Pod stuck in `Init:0/1` | DB not reachable. `kubectl -n riyadennis logs deploy/identity-server -c wait-for-postgres` (or `deploy/pbac -c wait-for-postgres`); check `kubectl get pods,pvc`. A PVC stuck `Pending` means no default StorageClass. |
 | `CreateContainerConfigError` | A Secret or key is missing: `kubectl -n riyadennis describe pod ...`, then `./platform/scripts/gen-secrets.sh`. |
 | `container has runAsNonRoot and image will run as root` | The Go image no longer has `USER webuser`; restore it in that repo's Dockerfile. |
-| identity-server `CrashLoopBackOff` | `kubectl -n riyadennis logs deploy/identity-server --previous`. Migrations, MySQL auth (password Secret changed after the volume was created) or unreadable keys under `/var/keys/`. |
+| identity-server `CrashLoopBackOff` | `kubectl -n riyadennis logs deploy/identity-server --previous`. Migrations, Postgres auth (password Secret changed after the volume was created) or unreadable keys under `/var/keys/`. |
 | 401 from pbac with a fresh token | `iss`/`aud` mismatch (`ISSUER`/`AUDIENCE` vs `JWT_ISSUER`/`JWT_AUDIENCE`) or keys rotated without restarting identity-server. Decode the token's payload to compare. |
 | 403 from pbac | Signed in as a `user`; create/update/delete need `admin`. |
 | 502/504 on `/api/...` | Backend not ready, or web can't resolve it: `kubectl -n riyadennis logs deploy/web`. The upstream env vars must be FQDNs. |
@@ -340,4 +347,4 @@ Egress is unrestricted, so no NetworkPolicy change is needed. The
 | Rate limit hits everyone at once | k3s ServiceLB hides the client IP. `kubectl -n ingress-nginx patch svc ingress-nginx-controller -p '{"spec":{"externalTrafficPolicy":"Local"}}'`. |
 | `platform.local` doesn't resolve / hangs on macOS | Docker driver needs `minikube tunnel` running and `127.0.0.1 platform.local` in `/etc/hosts`. |
 | Old image still running after a push | `deploy.sh` restarts Deployments only when deploying `latest`; for a fixed tag, push a new tag. Check `kubectl -n riyadennis get deploy -o wide`. |
-| Pods `Pending` on a t3.small | Not enough memory for MySQL + Postgres + ingress + cert-manager. Use t3.medium or move the DBs to RDS. |
+| Pods `Pending` on a t3.small | Not enough memory for Postgres + ingress + cert-manager. Use t3.medium or move the DB to RDS. |

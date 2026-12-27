@@ -1,6 +1,7 @@
 # identity-server: REST auth API (login/register/user/me), signs RS256 JWTs.
-# DB connection settings come from Secret `mysql-credentials` (not a ConfigMap),
-# so pointing at RDS instead of the in-cluster MySQL is a secret-only change.
+# The POSTGRES_* connection details come from Secret `identity-db` (not a
+# ConfigMap), so pointing at RDS instead of in-cluster Postgres is a secret-only
+# change (e.g. POSTGRES_SSLMODE=require for RDS vs disable in-cluster).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,8 +27,8 @@ spec:
         app.kubernetes.io/component: auth
     spec:
       automountServiceAccountToken: false
-      # A Service named `mysql` would otherwise inject MYSQL_PORT=tcp://... and
-      # clobber the app's MYSQL_PORT.
+      # Keep Service-link env injection off: a Service in this namespace could
+      # otherwise shadow the app's own env vars.
       enableServiceLinks: false
       securityContext:
         # The image's USER is the non-numeric `webuser`; kubelet can only verify
@@ -40,32 +41,29 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        # Wait until MySQL accepts connections (identity exits if the DB is down
-        # at startup). `mysqladmin ping` exits 0 once the server answers, even if
-        # the (dummy) user is rejected, so no credentials are needed here.
-        - name: wait-for-mysql
-          image: mysql:8.0
+        # identity-server runs migrations and exits if Postgres is unreachable at
+        # startup, so wait for it first. Mirrors pbac's wait-for-postgres.
+        - name: wait-for-postgres
+          image: postgres:16-alpine
           command:
             - sh
             - -c
             - |
-              until mysqladmin ping -h "$MYSQL_HOST" -P "$MYSQL_PORT" -u healthcheck --connect-timeout=2 --silent; do
-                echo "waiting for mysql at $MYSQL_HOST:$MYSQL_PORT"
+              until pg_isready -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -t 2 >/dev/null; do
+                echo "waiting for postgres"
                 sleep 2
               done
           env:
-            - name: HOME
-              value: /tmp
-            - name: MYSQL_HOST
+            - name: POSTGRES_HOST
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_HOST
-            - name: MYSQL_PORT
+                  name: identity-db
+                  key: POSTGRES_HOST
+            - name: POSTGRES_PORT
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_PORT
+                  name: identity-db
+                  key: POSTGRES_PORT
           resources:
             requests:
               cpu: 10m
@@ -88,31 +86,36 @@ spec:
             - configMapRef:
                 name: identity-config
           env:
-            - name: MYSQL_HOST
+            - name: POSTGRES_HOST
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_HOST
-            - name: MYSQL_PORT
+                  name: identity-db
+                  key: POSTGRES_HOST
+            - name: POSTGRES_PORT
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_PORT
-            - name: MYSQL_DATABASE
+                  name: identity-db
+                  key: POSTGRES_PORT
+            - name: POSTGRES_DATABASE
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_DATABASE
-            - name: MYSQL_USERNAME
+                  name: identity-db
+                  key: POSTGRES_DATABASE
+            - name: POSTGRES_USERNAME
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_USERNAME
-            - name: MYSQL_PASSWORD
+                  name: identity-db
+                  key: POSTGRES_USERNAME
+            - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: mysql-credentials
-                  key: MYSQL_PASSWORD
+                  name: identity-db
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_SSLMODE
+              valueFrom:
+                secretKeyRef:
+                  name: identity-db
+                  key: POSTGRES_SSLMODE
             - name: ADMIN_EMAIL
               valueFrom:
                 secretKeyRef:
